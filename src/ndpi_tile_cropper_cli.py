@@ -235,7 +235,6 @@ class NDPIFileCropper:
 
                     if self._stop_requested:
                         logger.info(self.input_filename + ": Stop requested; ending tile processing loop.")
-                        pbar.update(1)
                         break
 
                     if tile_failed:
