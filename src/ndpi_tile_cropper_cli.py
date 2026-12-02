@@ -376,8 +376,12 @@ if __name__ == '__main__':
         # Write metadata before exiting
         ndpi_file_cropper.write_metadata_before_exiting()
 
-        # Zip the tiles directory if the zip flag is set
-        if cli.args.zip:
+        # On SIGINT/SIGTERM, leave partial tiles unzipped and fail the process so
+        # orchestrators (e.g. Snakemake) do not treat the run as complete.
+        if ndpi_file_cropper._stop_requested:
+            exit_code = 1
+            logger.info("Stop requested; skipping zip and exiting with a non-zero status.")
+        elif cli.args.zip:
             ndpi_file_cropper.zip_tiles()
 
     except Exception as e:
