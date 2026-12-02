@@ -17,7 +17,9 @@ import argparse
 import concurrent.futures
 import logging
 import os
+import signal
 import subprocess
+import threading
 from tqdm import tqdm
 
 
@@ -29,6 +31,25 @@ class NDPITileCropperParallelCLI(object):
         """Initialize an NDPITileCropperParallelCLI instance."""
         self.parser = self._create_parser()
         self.args = None
+        self._stop_requested = False
+        self._active_procs = set()
+        self._procs_lock = threading.Lock()
+        signal.signal(signal.SIGINT, self._handle_stop_signal)
+        signal.signal(signal.SIGTERM, self._handle_stop_signal)
+
+    def _handle_stop_signal(self, signum, frame):
+        """Forward SIGINT/SIGTERM to child CLIs so one docker kill -s INT stops the run."""
+        self._stop_requested = True
+        logger = logging.getLogger("ndpi_tile_cropper_parallel_cli.py")
+        logger.info("Received signal: {}; forwarding to child processes.".format(signum))
+        with self._procs_lock:
+            procs = list(self._active_procs)
+        for proc in procs:
+            try:
+                if proc.poll() is None:
+                    proc.send_signal(signum)
+            except OSError as e:
+                logger.debug("Could not signal child pid {}: {}".format(proc.pid, e))
 
     def parse_args(self):
         """Parse the command line arguments."""
@@ -107,6 +128,9 @@ class NDPITileCropperParallelCLI(object):
 
     def __process_file(self, input_file):
         """Process a file."""
+        if self._stop_requested:
+            raise RuntimeError("Stop requested; skipping {}".format(input_file))
+
         logger.info("Started processing file: {}".format(input_file))
         if self.args.output_dir:
             output_dir = self.args.output_dir
@@ -125,29 +149,56 @@ class NDPITileCropperParallelCLI(object):
         if self.args.verbose:
             command.append("-v")
 
-        result = subprocess.run(command)
-        logger.info(result)
+        proc = subprocess.Popen(command)
+        with self._procs_lock:
+            self._active_procs.add(proc)
+        try:
+            returncode = proc.wait()
+        finally:
+            with self._procs_lock:
+                self._active_procs.discard(proc)
+
+        logger.info("CompletedProcess(args={!r}, returncode={})".format(command, returncode))
+        # Only treat stop as failure when the child did not exit successfully.
+        # A signal can arrive after wait() returns 0; that must not mark success
+        # as failed.
+        if returncode != 0:
+            if self._stop_requested:
+                raise RuntimeError("Stop requested while processing {}".format(input_file))
+            raise RuntimeError(
+                "ndpi_tile_cropper_cli.py failed for {} with exit code {}".format(
+                    input_file, returncode
+                )
+            )
         logger.info("Finished processing file: {}".format(input_file))
 
     def process_files_in_parallel(self):
         """Process the files in parallel with progress tracking."""
         logger.info("Started processing files in parallel")
         input_files = self._get_input_files()
-        
+        failed = 0
+
         with concurrent.futures.ThreadPoolExecutor(max_workers=self.args.num_processes) as executor:
             # Submit all tasks and collect futures
             futures = [executor.submit(self.__process_file, input_file) for input_file in input_files]
-            
+
             # Wait for all tasks to complete with progress bar
             with tqdm(total=len(futures), desc="Processing files", unit="file") as pbar:
                 for future in concurrent.futures.as_completed(futures):
                     try:
                         future.result()  # This will raise any exceptions that occurred
                     except Exception as e:
+                        failed += 1
                         logger.error(f"Error processing file: {e}")
                     pbar.update(1)
-        
+
         logger.info("Finished processing files in parallel")
+        if self._stop_requested:
+            logger.error("Parallel processing stopped by signal.")
+            raise SystemExit(1)
+        if failed:
+            logger.error("{} file(s) failed during parallel processing.".format(failed))
+            raise SystemExit(1)
 
 
 if __name__ == '__main__':

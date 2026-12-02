@@ -233,10 +233,8 @@ class NDPIFileCropper:
                     else:
                         logger.info(self.input_filename + ": Tile " + str(i) + " already exists. Skipping...")
 
-                    if self._stop_requested:
-                        logger.info(self.input_filename + ": Stop requested; ending tile processing loop.")
-                        break
-
+                    # Always account for the tile we just finished (or skipped), even if a
+                    # stop arrived during its z-plane loop; then exit before the next tile.
                     if tile_failed:
                         self.failed_tile_count += 1
                         consecutive_failures += 1
@@ -251,6 +249,10 @@ class NDPIFileCropper:
                         logger.debug(self.input_filename + ": Tile " + str(i) + " complete.")
 
                     pbar.update(1)
+
+                    if self._stop_requested:
+                        logger.info(self.input_filename + ": Stop requested; ending tile processing loop.")
+                        break
 
             if not self._stop_requested and self.failed_tile_count > 0:
                 raise RuntimeError(
