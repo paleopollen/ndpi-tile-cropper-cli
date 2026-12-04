@@ -105,12 +105,13 @@ def test_every_unique_prefix_of_a_base_option_still_parses_the_same(capsys):
 
 @pytest.mark.parametrize("case, extra_env, input_override, expected", [
     ("missing input", {}, "does not exist.tif", 1),
-    ("SIGTERM after 10 reads", {"INJECT_SIGNAL_AFTER": "10:SIGTERM"}, None, 0),
-    ("SIGINT after 10 reads", {"INJECT_SIGNAL_AFTER": "10:SIGINT"}, None, 0),
+    ("SIGTERM after 10 reads", {"INJECT_SIGNAL_AFTER": "10:SIGTERM"}, None, 1),
+    ("SIGINT after 10 reads", {"INJECT_SIGNAL_AFTER": "10:SIGINT"}, None, 1),
     ("failed plane read", {"INJECT_FAIL": "1:112:0"}, None, 1),
 ])
 def test_png_mode_exit_status_is_unchanged(slide, tmp_path, case, extra_env, input_override, expected):
-    """PNG mode exits 1 on exceptions and read failures and 0 when a signal stops it, as on the base branch."""
+    """PNG mode exits 1 on exceptions, read failures and when a signal stops it (PR #24 since fd03a7e), as on the
+    base branch."""
     inp = str(tmp_path / input_override) if input_override else slide
     codes = {}
     for side, cli in (("new", CLI), ("base", BASE_CLI)):

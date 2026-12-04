@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Issue related to low tile cropping throughput. [#87](https://github.com/paleopollen/palyim-issues/issues/87)
 - Silent tile decode failures no longer count as completed tiles; abort after consecutive failures and exit non-zero.
 - Cleaner SIGINT/SIGTERM handling so reader/JVM cleanup does not raise noisy secondary errors.
+- `--tile_format zarr`: a SIGINT/SIGTERM that arrives while the slide or the store is opening now stops the crop
+  before any read (store left incomplete, exit 1); before, it was only acted on after the whole slide was cropped.
+  [#117](https://github.com/paleopollen/palyim-issues/issues/117)
 
 ## [1.2.0] - 2025-04-22
 

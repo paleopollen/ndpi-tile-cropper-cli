@@ -179,6 +179,32 @@ def test_signal_stops_cleanly_and_rerun_resumes(slide, png_reference, tmp_path, 
     assert_matches_png(tile_store.open(store_path(tmp_path)), png_reference)
 
 
+def test_stop_before_handlers_are_installed_stops_the_crop(slide, png_reference, tmp_path):
+    """A signal the CLI's own handler took (while setId or the store was opening) stops the crop at once: no
+    plane is read, the store stays incomplete, and the rerun completes it."""
+    if SRC not in sys.path:
+        sys.path.insert(0, SRC)
+    import zarr_mode
+
+    class NoReads(object):
+        def openBytesXYWH(self, z, x, y, w, h):
+            raise AssertionError("no plane may be read after an early stop")
+
+    path = store_path(tmp_path)
+    metadata = dict(png_reference["metadata"], processed_tile_count=0, percent_complete=0.0)
+    handler = signal.getsignal(signal.SIGTERM)
+    with pytest.raises(zarr_mode.CropInterrupted, match="rerun to resume"):
+        zarr_mode.crop_to_store(NoReads(), path, GRID, Z, TILE, metadata, tiles_per_shard=K, name=SLIDE,
+                                input_path=slide, stop_signal=lambda: signal.SIGTERM)
+    assert signal.getsignal(signal.SIGTERM) is handler  # the caller's handler is back
+    p = progress(tmp_path)
+    assert p["complete"] is False and p["shards_done"] == []
+
+    proc = zarr_run(slide, tmp_path)
+    assert proc.returncode == 0, proc.stdout
+    assert_matches_png(tile_store.open(path), png_reference)
+
+
 def test_killed_run_resumes(slide, png_reference, tmp_path):
     """SIGKILL of the parent (node failure, OOM kill): no cleanup at all; the rerun resumes from progress.json."""
     after = int(3.5 * K * Z)

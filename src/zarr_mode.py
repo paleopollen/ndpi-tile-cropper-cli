@@ -365,15 +365,26 @@ class _ShardWriters(object):
 
 
 class _StopOnSignal(object):
-    """SIGINT/SIGTERM set a flag the read loop checks; the previous handlers come back on exit."""
+    """SIGINT/SIGTERM set a flag the read loop checks; the previous handlers come back on exit.
 
-    def __init__(self):
+    ``earlier``: a callable returning the number of a signal the caller's own handler already received (or None);
+    a stop that arrived before these handlers were installed (e.g. while the reader or the store was opening)
+    then stops the run too, instead of being noticed only after the whole slide is cropped.
+    """
+
+    def __init__(self, earlier=None):
         self.signum = None
+        self._earlier = earlier
         self._previous = {}
 
     def __enter__(self):
         for sig in (signal.SIGINT, signal.SIGTERM):
             self._previous[sig] = signal.signal(sig, self._handle)
+        if self.signum is None and self._earlier is not None:
+            earlier = self._earlier()
+            if earlier is not None:
+                logger.warning("Signal %d arrived before the crop started: stopping", earlier)
+                self.signum = earlier
         return self
 
     def __exit__(self, *exc):
@@ -485,13 +496,14 @@ def _open_or_create(path, tile_xy, z_planes, size, slide_metadata, overwrite, ti
 
 
 def crop_to_store(reader, path, tile_xy, z_planes, tile_size, slide_metadata, overwrite=False, writers=0,
-                  tiles_per_shard=None, timer=None, name="", input_path=None):
+                  tiles_per_shard=None, timer=None, name="", input_path=None, stop_signal=None):
     """Fill the tile store at ``path`` from an open Bio-Formats ``reader`` (the parent's; it stays open).
 
     ``tile_xy``: the cropper's grid as a list of (x, y) Python ints, in order. ``slide_metadata``: the dict
     PNG mode writes to metadata.json (attrs ``palyim``); at finish ``processed_tile_count`` and
     ``percent_complete`` are updated the way ``write_metadata_before_exiting`` updates metadata.json.
     ``input_path``: the slide file; its name and size go to attrs ``palyim_cropper`` and are checked on resume.
+    ``stop_signal``: a callable giving the signal the caller's handler has received, or None (see _StopOnSignal).
     Raises CropInterrupted or ShardWriteError if the store could not be finished, ValueError if an existing store
     does not match the input.
     """
@@ -533,7 +545,7 @@ def crop_to_store(reader, path, tile_xy, z_planes, tile_size, slide_metadata, ov
                 "process(es), %d codec thread(s) each (%d CPUs)", name, n, z_planes, store.tiles_per_shard,
                 len(pending), len(repair), writers, threads, cpus)
 
-    with _StopOnSignal() as stopper:
+    with _StopOnSignal(stop_signal) as stopper:
         pool = _ShardWriters(store, writers, threads, timer, name, shard_shape)
         try:
             for s in pending:

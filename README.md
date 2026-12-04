@@ -112,11 +112,13 @@ images have it). PNG stays the default and its output is unchanged.
   re-reads only those planes.
 - **Exit status:** 0 when the store is complete with every plane present, 1 otherwise (read failures, a writer
   error, an exception, or SIGINT/SIGTERM), and 2 for `--zip`, which cannot be combined with `zarr`. PNG mode exits
-  1 after an exception or an incomplete tile, and 0 when a signal stops it.
+  1 after an exception, an incomplete tile, or a signal (it then skips `--zip` and leaves the partial tiles), and 0
+  otherwise.
 - **Signals:** SIGINT or SIGTERM, to this process or to its whole process group (Ctrl-C, `scancel`), stop the
   reading; writer processes ignore both and finish the shard they hold, which is recorded before the run exits 1.
-  The rerun resumes. SIGKILL (the OOM killer, or `scancel` after its grace period) loses the shards in flight; they
-  are rewritten on resume.
+  The rerun resumes. A signal that arrives while the slide or the store is still opening stops the run before any
+  plane is read (the store, if created, stays incomplete). SIGKILL (the OOM killer, or `scancel` after its grace
+  period) loses the shards in flight; they are rewritten on resume.
 - **Processes and memory:** by default this process reads a shard (k tiles, all planes) into one buffer, then
   compresses and writes it, using all its CPUs for the compression. With `--store-writers W` (W >= 1), W extra
   processes compress and write shards while this one reads the next. Reading is usually the bottleneck, so this

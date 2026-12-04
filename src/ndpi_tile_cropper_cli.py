@@ -154,6 +154,7 @@ class NDPIFileCropper:
         self.failed_tile_count = 0
         self.max_consecutive_tile_failures = 10
         self._stop_requested = False
+        self._stop_signum = None  # which signal set _stop_requested (Zarr mode hands it to zarr_mode)
 
         # Handle SIGINT and SIGTERM
         signal.signal(signal.SIGINT, self.exit_program)
@@ -257,11 +258,8 @@ class NDPIFileCropper:
                     else:
                         logger.info(self.input_filename + ": Tile " + str(i) + " already exists. Skipping...")
 
-                    if self._stop_requested:
-                        logger.info(self.input_filename + ": Stop requested; ending tile processing loop.")
-                        pbar.update(1)
-                        break
-
+                    # Always account for the tile we just finished (or skipped), even if a
+                    # stop arrived during its z-plane loop; then exit before the next tile.
                     if tile_failed:
                         self.failed_tile_count += 1
                         consecutive_failures += 1
@@ -276,6 +274,10 @@ class NDPIFileCropper:
                         logger.debug(self.input_filename + ": Tile " + str(i) + " complete.")
 
                     pbar.update(1)
+
+                    if self._stop_requested:
+                        logger.info(self.input_filename + ": Stop requested; ending tile processing loop.")
+                        break
 
             if not self._stop_requested and self.failed_tile_count > 0:
                 raise RuntimeError(
@@ -329,6 +331,8 @@ class NDPIFileCropper:
             # exit_program() only sets this flag. During the crop zarr_mode installs its own handlers; a signal
             # that arrived before that must still stop the run, with a non-zero exit status.
             raise RuntimeError(self.input_filename + ": Stop requested before the crop started; nothing was written.")
+        # A signal from here until zarr_mode installs its handlers (setId, opening the store) reaches exit_program();
+        # stop_signal hands it over, so the crop stops at once instead of running the whole slide.
 
         ImageReader = format_reader.make_image_reader_class()
         reader = ImageReader()
@@ -337,7 +341,7 @@ class NDPIFileCropper:
             result = zarr_mode.crop_to_store(
                 reader, store_path, start_xy_list, self.metadata['z_plane'], width, slide_metadata,
                 overwrite=self.overwrite_flag, writers=writers, tiles_per_shard=tiles_per_shard, timer=timer,
-                name=self.input_filename, input_path=self.input_file_path)
+                name=self.input_filename, input_path=self.input_file_path, stop_signal=lambda: self._stop_signum)
         finally:
             reader.close()
         self.processed_tile_count = result.processed_tile_count
@@ -419,6 +423,7 @@ class NDPIFileCropper:
         """Request a clean stop; leave JVM/reader cleanup to the main loop."""
         logger.info("Received signal: " + str(signum))
         self._stop_requested = True
+        self._stop_signum = signum
         self.write_metadata_before_exiting()
         logger.info("Stop requested; finishing current cleanup...")
 
@@ -475,8 +480,12 @@ if __name__ == '__main__':
         # Write metadata before exiting
         ndpi_file_cropper.write_metadata_before_exiting()
 
-        # Zip the tiles directory if the zip flag is set
-        if cli.args.zip:
+        # On SIGINT/SIGTERM, leave partial tiles unzipped and fail the process so
+        # orchestrators (e.g. Snakemake) do not treat the run as complete.
+        if ndpi_file_cropper._stop_requested:
+            exit_code = 1
+            logger.info("Stop requested; skipping zip and exiting with a non-zero status.")
+        elif cli.args.zip:
             with timer.phase("zip"):
                 ndpi_file_cropper.zip_tiles()
 
