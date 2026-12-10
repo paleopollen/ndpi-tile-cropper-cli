@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the PNG tree, with resume, missing-plane reruns and a non-zero exit status on failures. Options
   `--store-writers` and `--store-tiles-per-shard`. [#117](https://github.com/paleopollen/palyim-issues/issues/117)
 - Per-phase timings in the log at the end of every run, and `--timings-json`. [#117](https://github.com/paleopollen/palyim-issues/issues/117)
+- `--tile_format` and `--store-writers` in the parallel CLI, passed to every slide's run; `--zip` with Zarr is refused
+  before any slide starts. README: memory sizing for parallel Zarr runs (JVM heap cap, shard buffers).
+  [#117](https://github.com/paleopollen/palyim-issues/issues/117)
 - Tests (pytest, run inside the image) on a synthetic ImageJ hyperstack TIFF: Zarr vs PNG pixels, resume, read
   failures, signals, flag prefixes. [#117](https://github.com/paleopollen/palyim-issues/issues/117)
 

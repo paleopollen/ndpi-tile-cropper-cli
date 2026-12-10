@@ -51,9 +51,14 @@ class NDPITileCropperParallelCLI(object):
             except OSError as e:
                 logger.debug("Could not signal child pid {}: {}".format(proc.pid, e))
 
-    def parse_args(self):
+    def parse_args(self, argv=None):
         """Parse the command line arguments."""
-        self.args = self.parser.parse_args()
+        self.args = self.parser.parse_args(argv)
+        if self.args.tile_format == 'zarr' and self.args.zip:
+            # Each child would refuse this too (exit 2); refuse once, before any child starts.
+            self.parser.error("--zip cannot be combined with --tile_format zarr: the store is already a few large files.")
+        if self.args.store_writers < 0:
+            self.parser.error("--store-writers must be >= 0")
 
     def print_args(self):
         if self.args.verbose:
@@ -101,6 +106,20 @@ class NDPITileCropperParallelCLI(object):
             action='store_true',
             help='Overwrite existing tiles.')
         parser.add_argument(
+            '--tile_format',
+            default='png',
+            choices=['png', 'zarr'],
+            help='Format of the tiles, passed to every ndpi_tile_cropper_cli.py run. png (default): one PNG per '
+                 'focal plane under <output_dir>/<slide>/. zarr: one Zarr v3 tile store <output_dir>/<slide>.zarr '
+                 'per slide; not combinable with --zip. Each Zarr run holds one shard in memory (~0.4-0.5 GiB at '
+                 '2048 px) on top of its JVM, so size --num_processes for memory; see the README.')
+        parser.add_argument(
+            '--store-writers',
+            type=int,
+            default=0,
+            help='Zarr mode: writer processes per slide, passed to every ndpi_tile_cropper_cli.py run (default 0). '
+                 'Each writer adds one shard buffer in /dev/shm plus up to ~1 GB while it writes, per slide.')
+        parser.add_argument(
             '--zip', '-z',
             action='store_true',
             help='Zip the tiles output directory and remove the tiles directory. Unzip the tiles directory zip file, if it exists, before starting with the tiles creation.')
@@ -126,6 +145,23 @@ class NDPITileCropperParallelCLI(object):
                 input_files.append(os.path.join(self.args.input_dir, file))
         return input_files
 
+    def build_command(self, input_file, output_dir):
+        """The ndpi_tile_cropper_cli.py command for one slide. PNG mode passes exactly the flags it always did."""
+        command = ["python", "ndpi_tile_cropper_cli.py", "-i", input_file, "-o", output_dir, "-s", str(self.args.tile_size),
+                   "-l", str(self.args.tile_overlap), "-g", str(self.args.log_level)]
+
+        if self.args.overwrite:
+            command.append("-w")
+        if self.args.zip:
+            command.append("-z")
+        if self.args.verbose:
+            command.append("-v")
+        if self.args.tile_format == 'zarr':
+            command += ["--tile_format", "zarr"]
+            if self.args.store_writers:
+                command += ["--store-writers", str(self.args.store_writers)]
+        return command
+
     def __process_file(self, input_file):
         """Process a file."""
         if self._stop_requested:
@@ -139,15 +175,7 @@ class NDPITileCropperParallelCLI(object):
         if not os.path.exists(output_dir):
             os.makedirs(output_dir)
 
-        command = ["python", "ndpi_tile_cropper_cli.py", "-i", input_file, "-o", output_dir, "-s", str(self.args.tile_size),
-                   "-l", str(self.args.tile_overlap), "-g", str(self.args.log_level)]
-
-        if self.args.overwrite:
-            command.append("-w")
-        if self.args.zip:
-            command.append("-z")
-        if self.args.verbose:
-            command.append("-v")
+        command = self.build_command(input_file, output_dir)
 
         proc = subprocess.Popen(command)
         with self._procs_lock:
@@ -175,6 +203,8 @@ class NDPITileCropperParallelCLI(object):
     def process_files_in_parallel(self):
         """Process the files in parallel with progress tracking."""
         logger.info("Started processing files in parallel")
+        if self.args.tile_format == 'png' and self.args.store_writers:
+            logger.warning("--store-writers applies to --tile_format zarr only; ignored in PNG mode.")
         input_files = self._get_input_files()
         failed = 0
 

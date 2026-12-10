@@ -132,13 +132,37 @@ images have it). PNG stays the default and its output is unchanged.
   hold memory. They are named `palyim-crop-j<SLURM_JOB_ID>-p<pid>-b<i>`; every later run with writers on that node
   removes the blocks of this user whose pid is no longer alive. To check by hand: `ls -l /dev/shm/palyim-crop-*`.
   The default `--store-writers 0` uses no shared memory.
-- The parallel CLI (`ndpi_tile_cropper_parallel_cli.py`) does not pass `--tile_format` yet.
+- The parallel CLI takes `--tile_format` and `--store-writers` too and passes them to every slide's run; see
+  [Parallel runs in Zarr mode](#parallel-runs-in-zarr-mode) for its memory needs.
 
 Example:
 
 ```shell
 docker run -it --rm -v $(pwd)/data:/data ndpi-tile-cropper -i /data/NDPI/NDPI_1.ndpi -o /data/NDPI/tiles \
     -s 2048 -l 256 --tile_format zarr
+```
+
+#### Parallel runs in Zarr mode
+
+`ndpi_tile_cropper_parallel_cli.py --tile_format zarr` crops up to `--num_processes` slides at once, each in its own
+`ndpi_tile_cropper_cli.py` process, and writes `<output_dir>/<slide>.zarr` for each. `--zip` is refused with Zarr
+before any slide starts. **Size `-n` for memory, not only for CPUs:** every running slide holds
+
+- **its own JVM** (Bio-Formats). The JVM has **no heap cap** unless one is set: on Delta a TADP crop was SIGKILLed at
+  **12 GB**. Set `JAVA_TOOL_OPTIONS=-Xmx4g`. Every child inherits it, and the Delta phase 1 crops (one PAL and one
+  TADP slide, Zarr and PNG) ran with it inside a `--mem 24g` job.
+- **one shard buffer** in Zarr mode: tiles per shard × planes × 2048² × 3 bytes, **432 MiB** for 9 planes and
+  **504 MiB** for 21.
+- with `--store-writers N`, **N + 1 buffers in `/dev/shm`** and up to about **1 GB more per writer** while it
+  compresses. In Docker, raise `--shm-size` to match. The default `0` uses no shared memory.
+
+As a starting point, budget about **6 GB per slide** with `-Xmx4g` and no writers (the heap cap, plus the buffer,
+plus JVM and Python overhead). That is an estimate, not a measurement, so check a first run with
+`sacct -j <job> -o JobID,MaxRSS,ReqMem`. `-n 8` then needs about 48 GB.
+
+```shell
+docker run --platform linux/amd64 -it --rm -e JAVA_TOOL_OPTIONS=-Xmx4g -v $(pwd)/data:/data \
+    ndpi-tile-cropper-parallel -d /data/NDPI -o /data/NDPI/stores -s 2048 -l 256 --tile_format zarr -n 4
 ```
 
 Both modes log per-phase timings at the end of a run, and `--timings-json <file>` also writes them to a file. Zarr
@@ -193,18 +217,19 @@ optional arguments:
 
 ```shell
 usage: python ndpi_tile_cropper_parallel_cli.py [-h] --input-dir [INPUT_DIR] [--output-dir [OUTPUT_DIR]] [--tile_size TILE_SIZE]
-                                         [--tile_overlap TILE_OVERLAP] [--num_processes NUM_PROCESSES] [--overwrite] [--zip]
+                                         [--tile_overlap TILE_OVERLAP] [--num_processes NUM_PROCESSES] [--overwrite]
+                                         [--tile_format {png,zarr}] [--store-writers STORE_WRITERS] [--zip]
                                          [--log-level [{DEBUG,INFO,WARNING,ERROR,CRITICAL}]] [--verbose]
 
-Crop tiles from an NDPISlide using parallel processing.
+Crop and generate tile images from an NDPI format image file using parallel processing.
 
-optional arguments:
+options:
   -h, --help            show this help message and exit
   --input-dir [INPUT_DIR], -d [INPUT_DIR]
                         Path to the input NDPISlide directory. E.g., data/NDPI
   --output-dir [OUTPUT_DIR], -o [OUTPUT_DIR]
-                        Path to the output directory. E.g., data/NDPI/NDPI_1_tiles. If no output directory path is provided, the program will
-                        create a directory using the input file\'s name and save the tiles in that directory.
+                        Path to the output directory. E.g., data/NDPI/NDPI_1_tiles. If no output directory path is provided, the program
+                        will create a directory using the input file's name and save the tiles in that directory.
   --tile_size TILE_SIZE, -s TILE_SIZE
                         Size of the tiles to crop. Only square tiles are supported at present.
   --tile_overlap TILE_OVERLAP, -l TILE_OVERLAP
@@ -212,8 +237,16 @@ optional arguments:
   --num_processes NUM_PROCESSES, -n NUM_PROCESSES
                         Number of processes to use for parallel processing.
   --overwrite, -w       Overwrite existing tiles.
-  --zip, -z             Zip the tiles output directory and remove the tiles directory. Unzip the tiles directory zip file, if it exists, before
-                        starting with the tiles creation.
+  --tile_format {png,zarr}
+                        Format of the tiles, passed to every ndpi_tile_cropper_cli.py run. png (default): one PNG per focal plane under
+                        <output_dir>/<slide>/. zarr: one Zarr v3 tile store <output_dir>/<slide>.zarr per slide; not combinable with
+                        --zip. Each Zarr run holds one shard in memory (~0.4-0.5 GiB at 2048 px) on top of its JVM, so size
+                        --num_processes for memory; see the README.
+  --store-writers STORE_WRITERS
+                        Zarr mode: writer processes per slide, passed to every ndpi_tile_cropper_cli.py run (default 0). Each writer adds
+                        one shard buffer in /dev/shm plus up to ~1 GB while it writes, per slide.
+  --zip, -z             Zip the tiles output directory and remove the tiles directory. Unzip the tiles directory zip file, if it exists,
+                        before starting with the tiles creation.
   --log-level [{DEBUG,INFO,WARNING,ERROR,CRITICAL}], -g [{DEBUG,INFO,WARNING,ERROR,CRITICAL}]
                         Set the logging level.
   --verbose, -v         Display more details.
